@@ -54,6 +54,7 @@ function build(client: KrytenClient): void {
             // process() resolves true when enforcement deleted the message —
             // that stops the pipeline so crosspost never tracks a gone message.
             onMessage: message => imageFingerprint!.process(message),
+            onMessageEdit: message => imageFingerprint!.processEdit(message),
         },
         {
             name: "mod-ping",
@@ -182,6 +183,21 @@ export function getStickyPosts(client: KrytenClient): StickyPosts {
  * routed to logError so one feature can't take down the pipeline.
  */
 export async function handleMessage(message: Message, client: KrytenClient): Promise<void> {
+    await runMessageHooks("onMessage", message, client);
+}
+
+/** messageUpdate pipeline: only features that opt in with onMessageEdit. */
+export async function handleMessageEdit(message: Message | PartialMessage, client: KrytenClient): Promise<void> {
+    // An update for an uncached message can arrive without its author.
+    const full = message.partial ? await message.fetch().catch(() => null) : message;
+    if (full) await runMessageHooks("onMessageEdit", full, client);
+}
+
+async function runMessageHooks(
+    hook: "onMessage" | "onMessageEdit",
+    message: Message,
+    client: KrytenClient,
+): Promise<void> {
     if (message.author.bot) return;
     // config.json failed to load: don't run moderation features on defaults
     // nobody configured (crosspost defaults to enabled). Cleared by a
@@ -192,19 +208,17 @@ export async function handleMessage(message: Message, client: KrytenClient): Pro
     if (channelOrParentListed(message.channel, message.channelId, blacklist)) return;
 
     for (const feature of ensure(client)) {
-        if (!feature.onMessage) continue;
+        const run = feature[hook];
+        if (!run) continue;
         try {
             if (feature.enabled && !feature.enabled(client)) continue;
             // A feature that handled the message terminally (e.g. deleted it
             // as a known scam image) stops the pipeline: later features must
             // not track, warn about, or act on a message that's gone.
-            if ((await feature.onMessage(message, client)) === true) break;
+            if ((await run.call(feature, message, client)) === true) break;
         } catch (error) {
             await client
-                .logError(
-                    `Feature '${feature.name}' failed (onMessage)`,
-                    error instanceof Error ? error : String(error),
-                )
+                .logError(`Feature '${feature.name}' failed (${hook})`, error instanceof Error ? error : String(error))
                 .catch(() => undefined);
         }
     }

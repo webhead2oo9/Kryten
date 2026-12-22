@@ -29,6 +29,12 @@ Two capabilities:
   by one user raises a staff **Approve/Deny** card. Approve stores the
   fingerprint locally and pushes it to the hub, so the whole network learns it.
 
+Both run on new messages and on images added by an edit. An edit must be newer
+than `recent_window_seconds`, and only attachments not already scanned are
+checked. Link previews and pins are not edits and are ignored. Scanned attachment
+IDs are kept in memory (up to 10,000), so an old image can be rescanned after a
+restart if its message is edited.
+
 ### Where things live
 
 | Thing | Location |

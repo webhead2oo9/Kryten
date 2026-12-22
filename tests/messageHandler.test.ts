@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { handleMessage, handleMessageDelete, initFeatures } from "../src/handlers/messageHandler";
+import { handleMessage, handleMessageDelete, handleMessageEdit, initFeatures } from "../src/handlers/messageHandler";
 import { KrytenClient } from "../src/classes/client";
 import { Message, PartialMessage } from "discord.js";
 
@@ -10,6 +10,7 @@ import { Message, PartialMessage } from "discord.js";
 // while owning what every feature does.
 const H = vi.hoisted(() => ({
     imageProcess: vi.fn(),
+    imageEdit: vi.fn(),
     crosspostCheck: vi.fn(),
     crosspostDelete: vi.fn(),
     autoProcess: vi.fn(),
@@ -25,6 +26,7 @@ const H = vi.hoisted(() => ({
 vi.mock("../src/features/imageFingerprint/imageFingerprintHandler", () => ({
     ImageFingerprintHandler: class {
         process = H.imageProcess;
+        processEdit = H.imageEdit;
     },
     // Faithful copy of the real gate so the registry tests can drive it via config.
     imageFingerprintEnabled: (config: KrytenClient["config"]) => config.moderation?.image_fingerprint?.enabled ?? false,
@@ -184,6 +186,38 @@ describe("handleMessage short-circuits", () => {
         await handleMessage(message, client);
 
         for (const spy of onMessageSpies) expect(spy).not.toHaveBeenCalled();
+    });
+});
+
+describe("handleMessageEdit", () => {
+    it("runs only image scanning, never replies or trackers", async () => {
+        await handleMessageEdit(makeMessage(), makeClient());
+
+        expect(H.imageEdit).toHaveBeenCalledOnce();
+        for (const spy of onMessageSpies) expect(spy).not.toHaveBeenCalled();
+    });
+
+    it("shares the bot, config, and blacklist short-circuits", async () => {
+        const config = fullConfig();
+        config.moderation.channel_blacklist = ["chan-1"];
+        await handleMessageEdit(makeMessage({ author: { bot: true } }), makeClient());
+        await handleMessageEdit(makeMessage(), makeClient({ configLoadFailed: true }));
+        await handleMessageEdit(makeMessage(), makeClient({ config }));
+
+        expect(H.imageEdit).not.toHaveBeenCalled();
+    });
+
+    it("fetches a partial message, and gives up quietly when it is gone", async () => {
+        const full = makeMessage({ id: "full" });
+        await handleMessageEdit(makeMessage({ partial: true, author: null, fetch: async () => full }), makeClient());
+        expect(H.imageEdit).toHaveBeenCalledWith(full);
+
+        H.imageEdit.mockClear();
+        const client = makeClient();
+        const gone = makeMessage({ partial: true, author: null, fetch: () => Promise.reject(new Error("gone")) });
+        await handleMessageEdit(gone, client);
+        expect(H.imageEdit).not.toHaveBeenCalled();
+        expect(client.logError).not.toHaveBeenCalled();
     });
 });
 

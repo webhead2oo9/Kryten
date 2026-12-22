@@ -16,5 +16,7 @@ export interface Feature {
      * continues to the next feature.
      */
     onMessage?(message: Message, client: KrytenClient): Promise<void | boolean>;
+    /** Runs when a member edits a message; same `true` contract as onMessage. */
+    onMessageEdit?(message: Message, client: KrytenClient): Promise<void | boolean>;
     onMessageDelete?(message: Message | PartialMessage, client: KrytenClient): Promise<void>;
 }
