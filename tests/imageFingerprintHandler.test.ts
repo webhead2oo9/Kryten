@@ -26,10 +26,7 @@ vi.mock("../src/features/imageFingerprint/decode", () => ({
     },
 }));
 
-import {
-    ImageFingerprintHandler,
-    parseImgfpButtonId,
-} from "../src/features/imageFingerprint/imageFingerprintHandler";
+import { ImageFingerprintHandler, parseImgfpButtonId } from "../src/features/imageFingerprint/imageFingerprintHandler";
 import { phashFromHex } from "../src/features/imageFingerprint/store";
 
 let dir: string;
@@ -299,6 +296,86 @@ describe("ImageFingerprintHandler animated images", () => {
     });
 });
 
+// ---- edited messages ------------------------------------------------------
+
+describe("ImageFingerprintHandler.processEdit", () => {
+    const CLEAN = "00000000ffffffff";
+    const addImage = (message: any, id: string, phash: string) => {
+        message.attachments.set(id, { phash, name: `${id}.png`, url: `https://cdn/${id}.png` });
+        message.editedTimestamp = Date.now();
+    };
+    function enforcing() {
+        const handler = makeHandler(makeClient({ enabled: true, dry_run: false }));
+        handler.store.add({ phash: phashFromHex(KNOWN_BAD), action: "kick", category: "scam", addedBy: "seed" });
+        return handler;
+    }
+
+    it("enforces a known-bad image added after a text-only message", async () => {
+        const handler = enforcing();
+        const member = makeMember([]);
+        const message = makeMessage({ member });
+        expect(await handler.process(message)).toBe(false);
+
+        addImage(message, "late", KNOWN_BAD);
+        expect(await handler.processEdit(message)).toBe(true);
+        expect(message.delete).toHaveBeenCalledTimes(1);
+        expect(member.kick).toHaveBeenCalledTimes(1);
+    });
+
+    it("scans only the attachments an edit added", async () => {
+        const handler = enforcing();
+        const message = makeMessage({ attachments: [{ phash: CLEAN }], member: makeMember([]) });
+        await handler.process(message);
+        addImage(message, "late", CLEAN);
+        await handler.processEdit(message);
+        await handler.processEdit(message);
+        expect(handler.getMetrics().imagesScanned).toBe(2);
+    });
+
+    it("acts once when two update events race", async () => {
+        const handler = enforcing();
+        const member = makeMember([]);
+        const message = makeMessage({ member });
+        addImage(message, "late", KNOWN_BAD);
+        await Promise.all([handler.processEdit(message), handler.processEdit(message)]);
+        expect(member.kick).toHaveBeenCalledTimes(1);
+    });
+
+    it("ignores update events that are not a recent edit", async () => {
+        const handler = enforcing();
+        const message = makeMessage({ attachments: [{ phash: KNOWN_BAD }], member: makeMember([]) });
+        for (const editedTimestamp of [null, Date.now() - 24 * 60 * 60 * 1000]) {
+            message.editedTimestamp = editedTimestamp;
+            expect(await handler.processEdit(message)).toBe(false);
+        }
+        expect(message.delete).not.toHaveBeenCalled();
+        expect(handler.getMetrics().imagesScanned).toBe(0);
+    });
+
+    it("never scans a staff member's edit", async () => {
+        const handler = makeHandler(makeClient({ enabled: true, dry_run: false }, ["staff-role"]));
+        handler.store.add({ phash: phashFromHex(KNOWN_BAD), action: "kick", category: "scam", addedBy: "seed" });
+        const message = makeMessage({ member: makeMember(["staff-role"]) });
+        addImage(message, "late", KNOWN_BAD);
+        expect(await handler.processEdit(message)).toBe(false);
+        expect(message.delete).not.toHaveBeenCalled();
+    });
+
+    it("raises a crosspost review for images edited into several channels", async () => {
+        const send = vi.fn(async () => ({ id: "sent" }));
+        const client = makeClient({ enabled: true, dry_run: false, review_channel_id: "reviews" });
+        registerChannel(client, "reviews", makeTextChannel(send));
+        const handler = makeHandler(client);
+        for (const channelId of ["chan-A", "chan-B"]) {
+            const message = makeMessage({ member: makeMember([]), channelId });
+            await handler.process(message);
+            addImage(message, `late-${channelId}`, CLEAN);
+            await handler.processEdit(message);
+        }
+        expect(send).toHaveBeenCalledTimes(1);
+    });
+});
+
 // ---- feature gates --------------------------------------------------------
 
 describe("ImageFingerprintHandler.process gates", () => {
@@ -404,9 +481,7 @@ describe("ImageFingerprintHandler known-bad match", () => {
 
         const del = vi.fn(async () => undefined);
         const member = makeMember([]);
-        const result = await handler.process(
-            makeMessage({ attachments: [{ phash: KNOWN_BAD }], member, delete: del }),
-        );
+        const result = await handler.process(makeMessage({ attachments: [{ phash: KNOWN_BAD }], member, delete: del }));
 
         expect(result).toBe(false); // pipeline continues — message still present
         expect(del).not.toHaveBeenCalled();
@@ -430,9 +505,7 @@ describe("ImageFingerprintHandler known-bad match", () => {
 
         const del = vi.fn(async () => undefined);
         const member = makeMember([]);
-        const result = await handler.process(
-            makeMessage({ attachments: [{ phash: KNOWN_BAD }], member, delete: del }),
-        );
+        const result = await handler.process(makeMessage({ attachments: [{ phash: KNOWN_BAD }], member, delete: del }));
 
         expect(result).toBe(true); // deletion succeeded → stop the pipeline
         expect(del).toHaveBeenCalledTimes(1);
@@ -450,9 +523,7 @@ describe("ImageFingerprintHandler known-bad match", () => {
             throw new Error("missing permissions");
         });
         const member = makeMember([]);
-        const result = await handler.process(
-            makeMessage({ attachments: [{ phash: KNOWN_BAD }], member, delete: del }),
-        );
+        const result = await handler.process(makeMessage({ attachments: [{ phash: KNOWN_BAD }], member, delete: del }));
 
         expect(result).toBe(false); // delete failed → later features still see the message
         expect(del).toHaveBeenCalledTimes(1);
@@ -471,9 +542,7 @@ describe("ImageFingerprintHandler known-bad match", () => {
                 throw new Error("missing Kick Members");
             }),
         });
-        const result = await handler.process(
-            makeMessage({ attachments: [{ phash: KNOWN_BAD }], member, delete: del }),
-        );
+        const result = await handler.process(makeMessage({ attachments: [{ phash: KNOWN_BAD }], member, delete: del }));
 
         expect(result).toBe(true); // delete succeeded even though the kick failed
         expect(member.kick).toHaveBeenCalledTimes(1);
@@ -494,14 +563,26 @@ describe("ImageFingerprintHandler known-bad match", () => {
 
         // First post (benign) is remembered for crosspost tracking.
         await handler.process(
-            makeMessage({ attachments: [{ phash: KNOWN_BAD }], author, member: makeMember([]), guild, channelId: "chan-A" }),
+            makeMessage({
+                attachments: [{ phash: KNOWN_BAD }],
+                author,
+                member: makeMember([]),
+                guild,
+                channelId: "chan-A",
+            }),
         );
         // Now the same image becomes known-bad.
         handler.store.add({ phash: phashFromHex(KNOWN_BAD), action: "kick", category: "scam", addedBy: "seed" });
         // Second post across a distinct channel would meet the crosspost threshold,
         // but the known-bad match short-circuits before the review path runs.
         await handler.process(
-            makeMessage({ attachments: [{ phash: KNOWN_BAD }], author, member: makeMember([]), guild, channelId: "chan-B" }),
+            makeMessage({
+                attachments: [{ phash: KNOWN_BAD }],
+                author,
+                member: makeMember([]),
+                guild,
+                channelId: "chan-B",
+            }),
         );
 
         expect(handler.getMetrics().knownBadMatches).toBe(1);

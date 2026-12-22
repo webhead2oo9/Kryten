@@ -57,7 +57,7 @@ async function imageSourceFromAttachment(attachment: Attachment, maxBytes: numbe
 
 /** All fingerprintable image attachments on a message, with bytes downloaded. */
 export async function resolveImageSources(
-    message: Message,
+    message: Pick<Message, "attachments">,
     maxBytes: number = MAX_IMAGE_BYTES,
 ): Promise<ImageSource[]> {
     const sources: ImageSource[] = [];

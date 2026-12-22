@@ -12,6 +12,7 @@ import {
     getStickyPosts,
     handleMessage,
     handleMessageDelete,
+    handleMessageEdit,
     initFeatures,
 } from "./handlers/messageHandler";
 import { handleInteraction } from "./handlers/interactionRouter";
@@ -24,8 +25,8 @@ loadEnv();
 
 const client = new KrytenClient({
     intents: ["Guilds", "GuildMessages", "MessageContent"],
-    // Partials so messageDelete fires for messages no longer in cache
-    // (crosspost warning cleanup needs deletes of older messages).
+    // Partials so messageDelete and messageUpdate fire for messages no longer in
+    // cache (crosspost warning cleanup and edited-image scans need older ones).
     partials: [Partials.Message, Partials.Channel],
 });
 
@@ -175,6 +176,10 @@ client.on("ready", async () => {
 
 client.on("messageCreate", async (message: Message) => {
     await handleMessage(message, client).catch(console.error);
+});
+
+client.on("messageUpdate", async (_old, message) => {
+    await handleMessageEdit(message, client).catch(console.error);
 });
 
 client.on("messageDelete", async message => {

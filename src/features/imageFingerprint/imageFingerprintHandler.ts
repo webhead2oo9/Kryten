@@ -14,6 +14,7 @@ import {
     AttachmentBuilder,
     ButtonInteraction,
     ButtonStyle,
+    Collection,
     ContainerBuilder,
     MediaGalleryBuilder,
     MediaGalleryItemBuilder,
@@ -57,6 +58,9 @@ const REVIEW_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 // crosspost clusters can't grow the map (or the O(n) pending-phash scan) without
 // limit; the oldest card is evicted when a new one would exceed this.
 const MAX_PENDING_REVIEWS = 500;
+// Attachments already scanned, so an edit only scans what it added. After a
+// restart or eviction an old image may be scanned again, which is harmless.
+const MAX_SCANNED_ATTACHMENTS = 10_000;
 // Shared empty buffer swapped in for a posted review's image bytes — the
 // approve/deny paths never read source.raw again.
 const RELEASED_IMAGE_BYTES = Buffer.alloc(0);
@@ -128,6 +132,7 @@ export class ImageFingerprintHandler {
     private readonly recentImages = new Map<string, RecentImageEntry[]>();
     private readonly pendingReviews = new Map<string, PendingReview>();
     private readonly pendingPhashes = new Set<string>();
+    private readonly scannedAttachments = new Set<string>();
     private reviewSweepTimer: NodeJS.Timeout | null = null;
     private readonly metrics: ImageFingerprintMetrics = {
         imagesScanned: 0,
@@ -204,7 +209,9 @@ export class ImageFingerprintHandler {
         if (!s.enabled) return false;
         if (message.author.bot || !message.guild) return false;
         if (channelOrParentListed(message.channel, message.channelId, s.ignoredChannels)) return false;
-        if (message.attachments.size === 0) return false;
+        // Snapshot now: discord.js mutates this message in place when it is edited.
+        const attachments = this.claimUnscanned(message);
+        if (attachments.size === 0) return false;
         // Never scan or action a whitelisted or staff member's images. null =
         // member unresolvable: fail closed rather than risk enforcement.
         if ((await messageAuthorHasExemptRole(message, this.client.config, s.whitelistedRoleIds)) !== false)
@@ -213,7 +220,7 @@ export class ImageFingerprintHandler {
         // Keep the store's sync-upsert action hint aligned with live config.
         this.store.defaultAction = s.defaultAction;
 
-        const candidates = await this.hashImages(message);
+        const candidates = await this.hashImages(attachments);
         if (!candidates.length) return false;
         this.metrics.imagesScanned += candidates.length;
 
@@ -240,8 +247,35 @@ export class ImageFingerprintHandler {
         return false;
     }
 
-    private async hashImages(message: Message): Promise<Candidate[]> {
-        const sources = await resolveImageSources(message);
+    /**
+     * Scan images added by an edit. Scammers post a harmless message and attach
+     * the picture seconds later. Link previews and pins also fire update events
+     * but carry no recent edit time, so they are ignored.
+     */
+    async processEdit(message: Message): Promise<boolean> {
+        const editedAt = message.editedTimestamp;
+        if (!editedAt || Date.now() - editedAt > this.settings().recentWindowSeconds * 1000) return false;
+        return this.process(message);
+    }
+
+    /** Take attachments no earlier event has scanned. Claimed before any await, so racing events never share one. */
+    private claimUnscanned(message: Message): Message["attachments"] {
+        const fresh: Message["attachments"] = new Collection();
+        for (const [id, attachment] of message.attachments) {
+            const key = `${message.id}:${id}`;
+            if (this.scannedAttachments.has(key)) continue;
+            this.scannedAttachments.add(key);
+            fresh.set(id, attachment);
+        }
+        for (const key of this.scannedAttachments) {
+            if (this.scannedAttachments.size <= MAX_SCANNED_ATTACHMENTS) break;
+            this.scannedAttachments.delete(key);
+        }
+        return fresh;
+    }
+
+    private async hashImages(attachments: Message["attachments"]): Promise<Candidate[]> {
+        const sources = await resolveImageSources({ attachments });
         const candidates: Candidate[] = [];
         for (const source of sources) {
             try {
