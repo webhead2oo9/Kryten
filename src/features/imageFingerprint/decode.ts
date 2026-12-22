@@ -170,7 +170,7 @@ export function affordablePages(
     visible: number,
     others: number[],
     held: number[],
-): number[] {
+): { targets: number[]; skippedHeld: boolean } {
     const framePixels = Math.max(1, (meta.width ?? 1) * (meta.height ?? 1));
     const targets = new Set([visible, 0]);
     let spent = (visible + 1) * framePixels;
@@ -180,7 +180,7 @@ export function affordablePages(
         targets.add(page);
         spent += cost;
     }
-    return [...targets];
+    return { targets: [...targets], skippedHeld: held.some(page => !targets.has(page)) };
 }
 
 async function readRasterMetadata(buf: Buffer): Promise<Metadata> {
@@ -245,7 +245,7 @@ export async function computeImageFingerprint(bytes: Buffer | Uint8Array): Promi
             return phashHexFromRgba(pixels, width, height, hasAlpha);
         };
         const { visible, others, held, incomplete } = selectAnimationPages(meta);
-        const targets = affordablePages(meta, visible, others, held);
+        const { targets, skippedHeld } = affordablePages(meta, visible, others, held);
         const hashes = new Map<number, string>();
         let failure: unknown;
         for (const page of targets) {
@@ -264,7 +264,8 @@ export async function computeImageFingerprint(bytes: Buffer | Uint8Array): Promi
         return {
             phashHex,
             alternatePhashHexes: [...alternates],
-            incomplete: incomplete || chosen !== visible,
+            // A held page skipped for cost may be the real picture.
+            incomplete: incomplete || skippedHeld || chosen !== visible,
         };
     } finally {
         releaseDecodeSlot();

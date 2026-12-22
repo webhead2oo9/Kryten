@@ -47,7 +47,8 @@ Two conformance artifacts in this repo are normative:
 - Also match these against known-bad entries: the first frame, the last frame
   within the 120-frame/100 MP reach, and the four longest considered frames that
   declare 5,000 ms or more. A blank frame can outlast the picture. A consumer
-  that decodes each frame separately may skip the deepest of these to bound cost.
+  that decodes each frame separately may skip the deepest of these to bound cost,
+  but must not contribute the hash if it skipped a frame held 5,000 ms or more.
   **Never contribute them.** Scam uploads can open on a near-blank decoy, and
   storing its hash would flag unrelated dark images.
 - Other multi-page formats use their first frame.

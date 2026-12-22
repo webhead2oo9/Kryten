@@ -90,14 +90,19 @@ describe("selectAnimationPages", () => {
 describe("affordablePages", () => {
     it("keeps every page of a small animation", () => {
         const pages = affordablePages({ width: 960, height: 1280 }, 1, [0, 2, 3], [1, 2]);
-        expect(pages).toEqual([1, 0, 2, 3]);
+        expect(pages).toEqual({ targets: [1, 0, 2, 3], skippedHeld: false });
     });
 
     it("never spends more than one deep search on extra pages", () => {
+        const size = { width: 640, height: 640 };
         const deep = [975, 974, 973, 972];
-        expect(affordablePages({ width: 640, height: 640 }, 975, [0, 119, 972, 973, 974], deep)).toEqual([975, 0]);
-        expect(affordablePages({ width: 640, height: 640 }, 500, [0, 119, 400, 450], [500, 450, 400])).toEqual([
-            500, 0, 450,
-        ]);
+        expect(affordablePages(size, 975, [0, 119, 972, 973, 974], deep)).toEqual({
+            targets: [975, 0],
+            skippedHeld: true,
+        });
+        expect(affordablePages(size, 500, [0, 119, 450], [500, 450])).toEqual({
+            targets: [500, 0, 450],
+            skippedHeld: false,
+        });
     });
 });
