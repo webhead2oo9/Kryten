@@ -1,0 +1,43 @@
+[
+  {
+    "name": "decoy_then_held.webp",
+    "sha256": "aa7d3662073d4f721cd0b6f1733da9aa4c54fe50c731fb17c37fa5f71080391b",
+    "phash_hex": "ed9a963c1965c392",
+    "alternate_phash_hexes": [
+      "96307b96694f3931"
+    ]
+  },
+  {
+    "name": "decoy_then_held.gif",
+    "sha256": "920feb1ec3b8426179c5e159554024b6de0fae2752048d2496451562545be8d0",
+    "phash_hex": "ed9a963c1965c392",
+    "alternate_phash_hexes": [
+      "96307b96694f3931"
+    ]
+  },
+  {
+    "name": "short_final_no_loop.webp",
+    "sha256": "42fbf2b96e9c376def943dcb9b369adadd5a18bbdb62f45551340edbe28ef718",
+    "phash_hex": "ed9a963c1965c392",
+    "alternate_phash_hexes": [
+      "96307b96694f3931"
+    ]
+  },
+  {
+    "name": "held_between_decoys.gif",
+    "sha256": "ce9958c41b06075e49fa706fec6189e1b1d4711f258b2c95cb107734072365ed",
+    "phash_hex": "ed9a963c1965c392",
+    "alternate_phash_hexes": [
+      "96307b96694f3931",
+      "d39b1c919b64e03e"
+    ]
+  },
+  {
+    "name": "even_loop.webp",
+    "sha256": "56617d1deaa874c99cd357d881643a85df840efea09c399bd389a7b52f573e66",
+    "phash_hex": "96307b96694f3931",
+    "alternate_phash_hexes": [
+      "d39b1c919b64e03e"
+    ]
+  }
+]

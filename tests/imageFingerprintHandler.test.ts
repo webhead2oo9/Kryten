@@ -18,8 +18,12 @@ vi.mock("../src/features/imageFingerprint/imageSources", () => ({
         })),
 }));
 vi.mock("../src/features/imageFingerprint/decode", () => ({
-    // Our fake ImageSource carries its pHash hex as the raw bytes.
-    computePhashHex: async (raw: Buffer) => raw.toString("utf8"),
+    // Our fake ImageSource carries "visible[,alternate...][!]" pHash hexes as raw
+    // bytes; a trailing "!" marks the fingerprint incomplete.
+    computeImageFingerprint: async (raw: Buffer) => {
+        const [phashHex, ...alternatePhashHexes] = raw.toString("utf8").replace("!", "").split(",");
+        return { phashHex, alternatePhashHexes, incomplete: raw.includes("!") };
+    },
 }));
 
 import {
@@ -242,6 +246,56 @@ describe("parseImgfpButtonId", () => {
         expect(parseImgfpButtonId("garbage")).toBeNull();
         expect(parseImgfpButtonId("imgfp:")).toBeNull();
         expect(parseImgfpButtonId("")).toBeNull();
+    });
+});
+
+// ---- animated images ------------------------------------------------------
+
+describe("ImageFingerprintHandler animated images", () => {
+    const VISIBLE = "00000000ffffffff";
+
+    it("matches a known-bad alternate frame and reports that frame", async () => {
+        const send = vi.fn(async () => ({ id: "sent" }));
+        const client = makeClient({ enabled: true, dry_run: false, alert_channel_id: "alerts" });
+        registerChannel(client, "alerts", makeTextChannel(send));
+        const handler = makeHandler(client);
+        handler.store.add({ phash: phashFromHex(KNOWN_BAD), action: "kick", category: "scam", addedBy: "seed" });
+        const del = vi.fn(async () => undefined);
+        const member = makeMember([]);
+        const handled = await handler.process(
+            makeMessage({ attachments: [{ phash: `${VISIBLE},${KNOWN_BAD}` }], member, delete: del }),
+        );
+        expect(handled).toBe(true);
+        expect(del).toHaveBeenCalledTimes(1);
+        expect(member.kick).toHaveBeenCalledTimes(1);
+        const [payload] = send.mock.calls[0] as any[];
+        const card = JSON.stringify(payload.components.map((c: any) => c.toJSON()));
+        expect(card).toContain(`Incoming: \`${KNOWN_BAD}\``);
+    });
+
+    it("never raises a review for an incomplete animation", async () => {
+        const send = vi.fn(async () => ({ id: "sent" }));
+        const client = makeClient({ enabled: true, dry_run: false, review_channel_id: "reviews" });
+        registerChannel(client, "reviews", makeTextChannel(send));
+        const handler = makeHandler(client);
+        for (const channelId of ["chan-A", "chan-B"]) {
+            await handler.process(
+                makeMessage({ attachments: [{ phash: `${VISIBLE}!` }], member: makeMember([]), channelId }),
+            );
+        }
+        expect(send).not.toHaveBeenCalled();
+    });
+
+    it("stores only the visible frame when staff approve a crosspost", async () => {
+        const send = vi.fn(async () => ({ id: "sent" }));
+        const client = makeClient({ enabled: true, dry_run: false, review_channel_id: "reviews" }, ["staff-role"]);
+        registerChannel(client, "reviews", makeTextChannel(send));
+        const handler = makeHandler(client);
+        const token = await raiseReview(handler, send, `${VISIBLE},${KNOWN_BAD}`);
+        await handler.handleButton(makeButtonInteraction(`imgfp:approve:${token}`, { memberRoles: ["staff-role"] }));
+        expect(handler.store.size).toBe(1);
+        expect(handler.store.match(phashFromHex(VISIBLE), 0)).not.toBeNull();
+        expect(handler.store.match(phashFromHex(KNOWN_BAD), 5)).toBeNull();
     });
 });
 

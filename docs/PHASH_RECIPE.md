@@ -22,6 +22,9 @@ Two conformance artifacts in this repo are normative:
   reference environment. Any implementation must reproduce the PNG/GIF hashes
   **exactly** and the JPEG/WebP hashes within a couple of bits (decoder
   variance).
+- `tests/fixtures/fingerprint/animated/` + `manifest.json` — visible and alternate
+  hashes for animated files. These must match exactly, WebP included, because the
+  files are lossless.
 
 ## The pipeline
 
@@ -29,7 +32,26 @@ Two conformance artifacts in this repo are normative:
 
 - Raster formats only: PNG, JPEG, GIF, WebP, TIFF, BMP. Never SVG (it can't be
   Hamming-compared meaningfully and is a much larger parser attack surface).
-- Take the **first frame** of animated images.
+- For an animated GIF or WebP, hash the **longest-shown frame**. This is the only
+  hash to contribute, review, or correlate.
+  - Ties resolve to the earliest frame.
+  - If the animation does not loop forever, treat its last frame as shown for at
+    least 10,000 ms.
+  - Consider the first `min(120, max(2, 100,000,000 / (width·height)))` frames,
+    rounded down. Frames that declare a delay of 5,000 ms or more are considered
+    up to `min(1000, 400,000,000 / (width·height))`.
+  - If the longest-shown frame cannot be decoded, use the next longest that
+    declares 5,000 ms or more, else the first frame.
+  - In that case, or if a longer-held frame of 5,000 ms or more is out of reach,
+    match the hash but **never contribute it**: it may describe padding.
+- Also match these against known-bad entries: the first frame, the last frame
+  within the 120-frame/100 MP reach, and the four longest considered frames that
+  declare 5,000 ms or more. A blank frame can outlast the picture. A consumer
+  that decodes each frame separately may skip the deepest of these to bound cost,
+  but must not contribute the hash if it skipped a frame held 5,000 ms or more.
+  **Never contribute them.** Scam uploads can open on a near-blank decoy, and
+  storing its hash would flag unrelated dark images.
+- Other multi-page formats use their first frame.
 - Tolerate truncated files (PIL `LOAD_TRUNCATED_IMAGES` behaviour).
 - Guards every consumer enforces: 8 MiB input bytes, 50,000,000 pixels.
 - Lossless formats decode to identical pixels everywhere. Lossy decoders
@@ -123,7 +145,7 @@ def alpha_white_v1(img: Image.Image) -> Image.Image:
 
 
 img = Image.open(sys.argv[1])
-img.load()  # first frame of an animation
+img.load()  # stills only; for animations, seek to the frame chosen in step 0
 print(str(imagehash.phash(alpha_white_v1(img))))
 ```
 

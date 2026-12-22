@@ -5,10 +5,10 @@
  *
  * `sharp` (libvips) is used only as a decoder. We force `failOn: "none"` so
  * truncated/partial images still decode (PIL's `ImageFile.LOAD_TRUNCATED`
- * behaviour), take the first frame of animations (page 0, matching PIL's
- * `image.load()`), and guard the decompression-bomb / size limits.
+ * behaviour) and guard the decompression-bomb / size limits. Animated GIF/WebP
+ * hash the frame people see, not page 0: see `selectAnimationPages`.
  */
-import sharp from "sharp";
+import sharp, { type Metadata } from "sharp";
 import { phashHexFromRgba } from "./phash";
 
 export const MAX_FINGERPRINT_IMAGE_PIXELS = 50_000_000;
@@ -101,16 +101,101 @@ function checkedRasterBuffer(bytes: Buffer | Uint8Array): Buffer {
     return buf;
 }
 
-async function decodeRasterImage(buf: Buffer): Promise<DecodedImage> {
+// Reaching page N decodes every earlier page, so reach is bounded. A page that
+// declares a long hold earns a deeper search, so padding cannot hide it cheaply.
+const MAX_PAGES = 120;
+const MAX_PIXELS = 100_000_000;
+const MAX_HELD_PAGES = 1_000;
+const MAX_HELD_PIXELS = 400_000_000;
+const LONG_HOLD_MS = 5_000;
+// A blank page can outlast the picture, so match every long hold up to this many.
+const MAX_HELD_CHOICES = 4;
+// A finite animation rests on its last page, whatever delay the file declares.
+const FINAL_PAGE_HOLD_MS = 10_000;
+
+/** Pages of an animation worth hashing; page 0 alone for a still. */
+export interface AnimationPages {
+    /** Longest-shown page: the picture people see. */
+    visible: number;
+    /** First, last reachable, and other long-held pages, in file order. */
+    others: number[];
+    /** Long-held pages from longest to shortest, as fallbacks for `visible`. */
+    held: number[];
+    /** A long-held page was out of reach, so `visible` may only be padding. */
+    incomplete: boolean;
+}
+
+/**
+ * Pick the pages worth hashing. Scam uploads can open on a dark decoy shown for
+ * a few milliseconds and then hold the real picture. Ties for longest resolve to
+ * the earliest page, and the limits match the shared recipe's frame rule.
+ */
+export function selectAnimationPages(
+    meta: Pick<Metadata, "format" | "width" | "height" | "pages" | "delay" | "loop">,
+): AnimationPages {
+    const pages = meta.pages ?? 1;
+    // Multi-page TIFFs are documents, not animations.
+    if ((meta.format !== "gif" && meta.format !== "webp") || pages <= 1)
+        return { visible: 0, others: [], held: [], incomplete: false };
+    const framePixels = Math.max(1, (meta.width ?? 1) * (meta.height ?? 1));
+    const reach = Math.min(pages, MAX_PAGES, Math.max(2, Math.floor(MAX_PIXELS / framePixels)));
+    const heldReach = Math.max(reach, Math.min(pages, MAX_HELD_PAGES, Math.floor(MAX_HELD_PIXELS / framePixels)));
+    const declared = (page: number): number => Math.max(0, meta.delay?.[page] ?? 0);
+    // loop 0 means forever; anything else stops on the final page.
+    const shown = (page: number): number =>
+        page === pages - 1 && meta.loop !== 0 ? Math.max(declared(page), FINAL_PAGE_HOLD_MS) : declared(page);
+
+    const byTimeShown = (a: number, b: number): number => shown(b) - shown(a) || a - b;
+    const all = Array.from({ length: pages }, (_, page) => page);
+    const reachable = all.filter(page => page < reach || (page < heldReach && declared(page) >= LONG_HOLD_MS));
+    const visible = reachable.reduce((best, page) => (shown(page) > shown(best) ? page : best), 0);
+    const held = reachable
+        .filter(page => declared(page) >= LONG_HOLD_MS)
+        .sort(byTimeShown)
+        .slice(0, MAX_HELD_CHOICES);
+    const others = [...new Set([0, reach - 1, ...held])].filter(page => page !== visible).sort((a, b) => a - b);
+    const incomplete = all
+        .slice(heldReach)
+        .some(page => declared(page) >= LONG_HOLD_MS && declared(page) > shown(visible));
+    return { visible, others, held, incomplete };
+}
+
+/**
+ * Each page is decoded separately and walks every earlier page, so several deep
+ * pages would multiply the cost. The visible and first pages always run; the
+ * rest, longest-held first, share what is left of one deep search.
+ */
+export function affordablePages(
+    meta: Pick<Metadata, "width" | "height">,
+    visible: number,
+    others: number[],
+    held: number[],
+): { targets: number[]; skippedHeld: boolean } {
+    const framePixels = Math.max(1, (meta.width ?? 1) * (meta.height ?? 1));
+    const targets = new Set([visible, 0]);
+    let spent = (visible + 1) * framePixels;
+    for (const page of [...held, ...others]) {
+        const cost = (page + 1) * framePixels;
+        if (targets.has(page) || spent + cost > MAX_HELD_PIXELS) continue;
+        targets.add(page);
+        spent += cost;
+    }
+    return { targets: [...targets], skippedHeld: held.some(page => !targets.has(page)) };
+}
+
+async function readRasterMetadata(buf: Buffer): Promise<Metadata> {
     const base = sharp(buf, { failOn: "none", limitInputPixels: MAX_FINGERPRINT_IMAGE_PIXELS });
     const meta = await base.metadata();
     // Defense in depth: also reject on what libvips actually decoded.
     if (!meta.format || !RASTER_FORMATS.has(meta.format)) {
         throw new Error(`unsupported image format: ${meta.format ?? "unknown"}`);
     }
-    const hasAlpha = Boolean(meta.hasAlpha);
+    return meta;
+}
 
+async function decodePage(buf: Buffer, meta: Metadata, page: number): Promise<DecodedImage> {
     const { data, info } = await sharp(buf, {
+        page,
         failOn: "none",
         limitInputPixels: MAX_FINGERPRINT_IMAGE_PIXELS,
     })
@@ -122,7 +207,7 @@ async function decodeRasterImage(buf: Buffer): Promise<DecodedImage> {
         pixels: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
         width: info.width,
         height: info.height,
-        hasAlpha,
+        hasAlpha: Boolean(meta.hasAlpha),
     };
 }
 
@@ -130,20 +215,66 @@ export async function decodeImage(bytes: Buffer | Uint8Array): Promise<DecodedIm
     const buf = checkedRasterBuffer(bytes);
     await acquireDecodeSlot();
     try {
-        return await decodeRasterImage(buf);
+        const meta = await readRasterMetadata(buf);
+        return await decodePage(buf, meta, selectAnimationPages(meta).visible);
     } finally {
         releaseDecodeSlot();
     }
 }
 
-/** Decode + hash: compressed image bytes → 16-char pHash hex. */
-export async function computePhashHex(bytes: Buffer | Uint8Array): Promise<string> {
+export interface ImageFingerprint {
+    /** Hash of the picture people see: the only one to store, review, or correlate. */
+    phashHex: string;
+    /**
+     * First, last, and other long-held frames, for known-bad matching only. Decoy
+     * frames are often near blank, so storing one would flag unrelated dark images.
+     */
+    alternatePhashHexes: string[];
+    /** The hash may describe animation padding: match it, but never store it. */
+    incomplete: boolean;
+}
+
+/** Decode + hash: compressed image bytes → 16-char pHash hex per relevant frame. */
+export async function computeImageFingerprint(bytes: Buffer | Uint8Array): Promise<ImageFingerprint> {
     const buf = checkedRasterBuffer(bytes);
     await acquireDecodeSlot();
     try {
-        const { pixels, width, height, hasAlpha } = await decodeRasterImage(buf);
-        return phashHexFromRgba(pixels, width, height, hasAlpha);
+        const meta = await readRasterMetadata(buf);
+        const hashPage = async (page: number): Promise<string> => {
+            const { pixels, width, height, hasAlpha } = await decodePage(buf, meta, page);
+            return phashHexFromRgba(pixels, width, height, hasAlpha);
+        };
+        const { visible, others, held, incomplete } = selectAnimationPages(meta);
+        const { targets, skippedHeld } = affordablePages(meta, visible, others, held);
+        const hashes = new Map<number, string>();
+        let failure: unknown;
+        for (const page of targets) {
+            try {
+                hashes.set(page, await hashPage(page));
+            } catch (error) {
+                // A damaged page must not hide the ones that did decode.
+                failure ??= error;
+            }
+        }
+        const chosen = [visible, ...held, 0].find(page => hashes.has(page));
+        if (chosen === undefined) throw failure;
+        const phashHex = hashes.get(chosen)!;
+        const alternates = new Set(others.filter(page => hashes.has(page)).map(page => hashes.get(page)!));
+        alternates.delete(phashHex);
+        return {
+            phashHex,
+            alternatePhashHexes: [...alternates],
+            // A held page skipped for cost may be the real picture.
+            incomplete: incomplete || skippedHeld || chosen !== visible,
+        };
     } finally {
         releaseDecodeSlot();
     }
+}
+
+/** The single hash to store for an image: its visible frame. */
+export async function computePhashHex(bytes: Buffer | Uint8Array): Promise<string> {
+    const { phashHex, incomplete } = await computeImageFingerprint(bytes);
+    if (incomplete) throw new Error("animation has a long-held frame that cannot be read");
+    return phashHex;
 }
