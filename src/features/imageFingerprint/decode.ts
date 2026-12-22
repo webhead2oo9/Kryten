@@ -108,14 +108,19 @@ const MAX_PIXELS = 100_000_000;
 const MAX_HELD_PAGES = 1_000;
 const MAX_HELD_PIXELS = 400_000_000;
 const LONG_HOLD_MS = 5_000;
+// A blank page can outlast the picture, so match every long hold up to this many.
+const MAX_HELD_CHOICES = 4;
 // A finite animation rests on its last page, whatever delay the file declares.
 const FINAL_PAGE_HOLD_MS = 10_000;
 
-/** First, longest-shown, and last pages of an animation; all 0 for a still. */
+/** Pages of an animation worth hashing; page 0 alone for a still. */
 export interface AnimationPages {
-    first: number;
+    /** Longest-shown page: the picture people see. */
     visible: number;
-    last: number;
+    /** First, last reachable, and other long-held pages, in file order. */
+    others: number[];
+    /** Long-held pages from longest to shortest, as fallbacks for `visible`. */
+    held: number[];
     /** A long-held page was out of reach, so `visible` may only be padding. */
     incomplete: boolean;
 }
@@ -131,28 +136,28 @@ export function selectAnimationPages(
     const pages = meta.pages ?? 1;
     // Multi-page TIFFs are documents, not animations.
     if ((meta.format !== "gif" && meta.format !== "webp") || pages <= 1)
-        return { first: 0, visible: 0, last: 0, incomplete: false };
+        return { visible: 0, others: [], held: [], incomplete: false };
     const framePixels = Math.max(1, (meta.width ?? 1) * (meta.height ?? 1));
     const reach = Math.min(pages, MAX_PAGES, Math.max(2, Math.floor(MAX_PIXELS / framePixels)));
     const heldReach = Math.max(reach, Math.min(pages, MAX_HELD_PAGES, Math.floor(MAX_HELD_PIXELS / framePixels)));
     const declared = (page: number): number => Math.max(0, meta.delay?.[page] ?? 0);
-    let visible = 0;
-    let longest = -1;
-    for (let page = 0; page < heldReach; page++) {
-        if (page >= reach && declared(page) < LONG_HOLD_MS) continue;
-        let shown = declared(page);
-        // loop 0 means forever; anything else stops on the final page.
-        if (page === pages - 1 && meta.loop !== 0) shown = Math.max(shown, FINAL_PAGE_HOLD_MS);
-        if (shown > longest) {
-            longest = shown;
-            visible = page;
-        }
-    }
-    let incomplete = false;
-    for (let page = heldReach; page < pages; page++) {
-        if (declared(page) >= LONG_HOLD_MS && declared(page) > longest) incomplete = true;
-    }
-    return { first: 0, visible, last: reach - 1, incomplete };
+    // loop 0 means forever; anything else stops on the final page.
+    const shown = (page: number): number =>
+        page === pages - 1 && meta.loop !== 0 ? Math.max(declared(page), FINAL_PAGE_HOLD_MS) : declared(page);
+
+    const byTimeShown = (a: number, b: number): number => shown(b) - shown(a) || a - b;
+    const all = Array.from({ length: pages }, (_, page) => page);
+    const reachable = all.filter(page => page < reach || (page < heldReach && declared(page) >= LONG_HOLD_MS));
+    const visible = reachable.reduce((best, page) => (shown(page) > shown(best) ? page : best), 0);
+    const held = reachable
+        .filter(page => declared(page) >= LONG_HOLD_MS)
+        .sort(byTimeShown)
+        .slice(0, MAX_HELD_CHOICES);
+    const others = [...new Set([0, reach - 1, ...held])].filter(page => page !== visible).sort((a, b) => a - b);
+    const incomplete = all
+        .slice(heldReach)
+        .some(page => declared(page) >= LONG_HOLD_MS && declared(page) > shown(visible));
+    return { visible, others, held, incomplete };
 }
 
 async function readRasterMetadata(buf: Buffer): Promise<Metadata> {
@@ -198,7 +203,7 @@ export interface ImageFingerprint {
     /** Hash of the picture people see: the only one to store, review, or correlate. */
     phashHex: string;
     /**
-     * First and last frames of an animation, for known-bad matching only. Decoy
+     * First, last, and other long-held frames, for known-bad matching only. Decoy
      * frames are often near blank, so storing one would flag unrelated dark images.
      */
     alternatePhashHexes: string[];
@@ -216,19 +221,27 @@ export async function computeImageFingerprint(bytes: Buffer | Uint8Array): Promi
             const { pixels, width, height, hasAlpha } = await decodePage(buf, meta, page);
             return phashHexFromRgba(pixels, width, height, hasAlpha);
         };
-        const { first, visible, last, incomplete } = selectAnimationPages(meta);
-        const phashHex = await hashPage(visible);
-        const alternates = new Set<string>();
-        for (const page of new Set([first, last])) {
-            if (page === visible) continue;
+        const { visible, others, held, incomplete } = selectAnimationPages(meta);
+        const hashes = new Map<number, string>();
+        let failure: unknown;
+        for (const page of [visible, ...others]) {
             try {
-                alternates.add(await hashPage(page));
-            } catch {
-                // A damaged extra frame must not discard the visible hash.
+                hashes.set(page, await hashPage(page));
+            } catch (error) {
+                // A damaged page must not hide the ones that did decode.
+                failure ??= error;
             }
         }
+        const chosen = [visible, ...held, 0].find(page => hashes.has(page));
+        if (chosen === undefined) throw failure;
+        const phashHex = hashes.get(chosen)!;
+        const alternates = new Set(others.filter(page => hashes.has(page)).map(page => hashes.get(page)!));
         alternates.delete(phashHex);
-        return { phashHex, alternatePhashHexes: [...alternates], incomplete };
+        return {
+            phashHex,
+            alternatePhashHexes: [...alternates],
+            incomplete: incomplete || chosen !== visible,
+        };
     } finally {
         releaseDecodeSlot();
     }
@@ -237,6 +250,6 @@ export async function computeImageFingerprint(bytes: Buffer | Uint8Array): Promi
 /** The single hash to store for an image: its visible frame. */
 export async function computePhashHex(bytes: Buffer | Uint8Array): Promise<string> {
     const { phashHex, incomplete } = await computeImageFingerprint(bytes);
-    if (incomplete) throw new Error("animation hides its long-held frame beyond the scan limit");
+    if (incomplete) throw new Error("animation has a long-held frame that cannot be read");
     return phashHex;
 }

@@ -22,8 +22,8 @@ that a scam caught on one server protects every participating server.
 Two capabilities:
 
 - **A — Known-bad enforcement.** Every posted image is pHashed and matched
-  against the local corpus (for animations: the longest-shown, first, and last
-  frames); a hit deletes the message and kicks/times-out the
+  against the local corpus (for animations: several frames, see
+  `docs/PHASH_RECIPE.md` step 0); a hit deletes the message and kicks/times-out the
   poster (honoring `dry_run`), then fire-and-forget reports the hit to the hub.
 - **B — Contribute new scams.** The same image crossposted across ≥N channels
   by one user raises a staff **Approve/Deny** card. Approve stores the

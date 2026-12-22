@@ -38,11 +38,21 @@ describe("selectAnimationPages", () => {
 
     it("skips a brief decoy in favour of the held page", () => {
         expect(selectAnimationPages({ ...base, pages: 3, delay: [20, 60_000, 20] })).toEqual({
-            first: 0,
             visible: 1,
-            last: 2,
+            others: [0, 2],
+            held: [1],
             incomplete: false,
         });
+    });
+
+    it("still matches a picture outlasted by a longer blank page", () => {
+        const delay = [20, 60_000, 120_000, 20];
+        expect(selectAnimationPages({ ...base, pages: 4, delay })).toMatchObject({ visible: 2, others: [0, 1, 3] });
+    });
+
+    it("caps how many long-held pages are matched", () => {
+        const delay = [20, 5_000, 6_000, 7_000, 8_000, 9_000, 20];
+        expect(selectAnimationPages({ ...base, pages: 7, delay }).held).toEqual([5, 4, 3, 2]);
     });
 
     it("treats the last page of a finite animation as held", () => {
@@ -53,21 +63,21 @@ describe("selectAnimationPages", () => {
 
     it("ignores multi-page TIFFs", () => {
         const pages = { ...base, format: "tiff", pages: 2, delay: [20, 60_000] } as const;
-        expect(selectAnimationPages(pages)).toEqual({ first: 0, visible: 0, last: 0, incomplete: false });
+        expect(selectAnimationPages(pages)).toEqual({ visible: 0, others: [], held: [], incomplete: false });
     });
 
     it("searches deeper for a page that declares a long hold", () => {
         const padded = (count: number) => [...Array<number>(count).fill(20), 60_000];
         const near = { ...base, pages: 301, delay: padded(300) };
-        expect(selectAnimationPages(near)).toMatchObject({ visible: 300, last: 119, incomplete: false });
+        expect(selectAnimationPages(near)).toMatchObject({ visible: 300, others: [0, 119], incomplete: false });
         const far = { ...base, pages: 1201, delay: padded(1200) };
         expect(selectAnimationPages(far)).toMatchObject({ visible: 0, incomplete: true });
     });
 
     it("bounds both page count and total pixels", () => {
         const delay = Array<number>(500).fill(50);
-        expect(selectAnimationPages({ ...base, pages: 500, delay }).last).toBe(119);
-        expect(selectAnimationPages({ ...base, width: 5000, height: 5000, pages: 500, delay }).last).toBe(3);
-        expect(selectAnimationPages({ ...base, width: 10_000, height: 5000, pages: 500, delay }).last).toBe(1);
+        expect(selectAnimationPages({ ...base, pages: 500, delay }).others).toEqual([119]);
+        expect(selectAnimationPages({ ...base, width: 5000, height: 5000, pages: 500, delay }).others).toEqual([3]);
+        expect(selectAnimationPages({ ...base, width: 10_000, height: 5000, pages: 500, delay }).others).toEqual([1]);
     });
 });

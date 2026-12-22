@@ -40,10 +40,13 @@ Two conformance artifacts in this repo are normative:
   - Consider the first `min(120, max(2, 100,000,000 / (width·height)))` frames,
     rounded down. Frames that declare a delay of 5,000 ms or more are considered
     up to `min(1000, 400,000,000 / (width·height))`.
-  - If a longer-held frame of 5,000 ms or more is still out of reach, match the
-    hash but **never contribute it**: it may describe padding.
-- Also match the first frame and the last frame within the 120-frame/100 MP reach
-  against known-bad entries.
+  - If the longest-shown frame cannot be decoded, use the next longest that
+    declares 5,000 ms or more, else the first frame.
+  - In that case, or if a longer-held frame of 5,000 ms or more is out of reach,
+    match the hash but **never contribute it**: it may describe padding.
+- Also match these against known-bad entries: the first frame, the last frame
+  within the 120-frame/100 MP reach, and the four longest considered frames that
+  declare 5,000 ms or more. A blank frame can outlast the picture.
   **Never contribute them.** Scam uploads can open on a near-blank decoy, and
   storing its hash would flag unrelated dark images.
 - Other multi-page formats use their first frame.
