@@ -160,6 +160,29 @@ export function selectAnimationPages(
     return { visible, others, held, incomplete };
 }
 
+/**
+ * Each page is decoded separately and walks every earlier page, so several deep
+ * pages would multiply the cost. The visible and first pages always run; the
+ * rest, longest-held first, share what is left of one deep search.
+ */
+export function affordablePages(
+    meta: Pick<Metadata, "width" | "height">,
+    visible: number,
+    others: number[],
+    held: number[],
+): number[] {
+    const framePixels = Math.max(1, (meta.width ?? 1) * (meta.height ?? 1));
+    const targets = new Set([visible, 0]);
+    let spent = (visible + 1) * framePixels;
+    for (const page of [...held, ...others]) {
+        const cost = (page + 1) * framePixels;
+        if (targets.has(page) || spent + cost > MAX_HELD_PIXELS) continue;
+        targets.add(page);
+        spent += cost;
+    }
+    return [...targets];
+}
+
 async function readRasterMetadata(buf: Buffer): Promise<Metadata> {
     const base = sharp(buf, { failOn: "none", limitInputPixels: MAX_FINGERPRINT_IMAGE_PIXELS });
     const meta = await base.metadata();
@@ -222,9 +245,10 @@ export async function computeImageFingerprint(bytes: Buffer | Uint8Array): Promi
             return phashHexFromRgba(pixels, width, height, hasAlpha);
         };
         const { visible, others, held, incomplete } = selectAnimationPages(meta);
+        const targets = affordablePages(meta, visible, others, held);
         const hashes = new Map<number, string>();
         let failure: unknown;
-        for (const page of [visible, ...others]) {
+        for (const page of targets) {
             try {
                 hashes.set(page, await hashPage(page));
             } catch (error) {

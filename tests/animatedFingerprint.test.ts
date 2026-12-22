@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { computeImageFingerprint, computePhashHex, selectAnimationPages } from "../src/features/imageFingerprint/decode";
+import {
+    affordablePages,
+    computeImageFingerprint,
+    computePhashHex,
+    selectAnimationPages,
+} from "../src/features/imageFingerprint/decode";
 
 const FIXTURES = join(__dirname, "fixtures", "fingerprint");
 const ANIMATED = join(FIXTURES, "animated");
@@ -79,5 +84,20 @@ describe("selectAnimationPages", () => {
         expect(selectAnimationPages({ ...base, pages: 500, delay }).others).toEqual([119]);
         expect(selectAnimationPages({ ...base, width: 5000, height: 5000, pages: 500, delay }).others).toEqual([3]);
         expect(selectAnimationPages({ ...base, width: 10_000, height: 5000, pages: 500, delay }).others).toEqual([1]);
+    });
+});
+
+describe("affordablePages", () => {
+    it("keeps every page of a small animation", () => {
+        const pages = affordablePages({ width: 960, height: 1280 }, 1, [0, 2, 3], [1, 2]);
+        expect(pages).toEqual([1, 0, 2, 3]);
+    });
+
+    it("never spends more than one deep search on extra pages", () => {
+        const deep = [975, 974, 973, 972];
+        expect(affordablePages({ width: 640, height: 640 }, 975, [0, 119, 972, 973, 974], deep)).toEqual([975, 0]);
+        expect(affordablePages({ width: 640, height: 640 }, 500, [0, 119, 400, 450], [500, 450, 400])).toEqual([
+            500, 0, 450,
+        ]);
     });
 });
