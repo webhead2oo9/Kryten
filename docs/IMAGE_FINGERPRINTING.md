@@ -22,7 +22,8 @@ that a scam caught on one server protects every participating server.
 Two capabilities:
 
 - **A — Known-bad enforcement.** Every posted image is pHashed and matched
-  against the local corpus; a hit deletes the message and kicks/times-out the
+  against the local corpus (for animations: the longest-shown, first, and last
+  frames); a hit deletes the message and kicks/times-out the
   poster (honoring `dry_run`), then fire-and-forget reports the hit to the hub.
 - **B — Contribute new scams.** The same image crossposted across ≥N channels
   by one user raises a staff **Approve/Deny** card. Approve stores the
@@ -179,6 +180,6 @@ keeping detection, or `"enabled": false` to stop scanning entirely.
 | `hubActive:false` in health | `hub_enabled` false, or the API-key env is unset/empty. Hub settings are read at store construction and need a **restart**. |
 | `corpusSize` stays 0 with hub on | Wrong/disabled consumer key (hub returns 401), unreachable hub, or a compatibility-triple mismatch (peers must use `phash`/`imagehash.phash`/`alpha_white_v1`). Check bot logs for "hub sync/GET … error". |
 | Known scam not caught | Distance > `match_tolerance`; raise to 6. Or the image is lossy-re-encoded enough to drift — confirm with a fresh reference hash (§2). |
-| A hash here ≠ Pillow's | Almost always a truncated/animated/exotic input. `decode.ts` sets `failOn:"none"` + first-frame; re-check §2 and add the image to the fixture corpus. |
+| A hash here ≠ Pillow's | Almost always a truncated/animated/exotic input. `decode.ts` sets `failOn:"none"` and hashes the longest-shown animation frame; re-check §2 and add the image to the fixture corpus. |
 | Review card buttons say "no longer active" | Bot restarted since the card was posted (pending reviews are in-memory), or the review already resolved/expired (24h TTL). |
 | Duplicate contributions rejected | Expected — `duplicate_tolerance` dedupe. The card shows "Skipped — overlaps fingerprint #N". |

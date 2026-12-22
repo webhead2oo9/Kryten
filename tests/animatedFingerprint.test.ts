@@ -1,0 +1,73 @@
+import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { computeImageFingerprint, computePhashHex, selectAnimationPages } from "../src/features/imageFingerprint/decode";
+
+const FIXTURES = join(__dirname, "fixtures", "fingerprint");
+const ANIMATED = join(FIXTURES, "animated");
+
+interface AnimatedVector {
+    name: string;
+    phash_hex: string;
+    alternate_phash_hexes: string[];
+}
+
+const vectors: AnimatedVector[] = JSON.parse(readFileSync(join(ANIMATED, "manifest.json"), "utf8"));
+
+describe("computeImageFingerprint — animated parity with Pillow", () => {
+    for (const vector of vectors) {
+        it(vector.name, async () => {
+            const bytes = readFileSync(join(ANIMATED, vector.name));
+            expect(await computeImageFingerprint(bytes)).toEqual({
+                phashHex: vector.phash_hex,
+                alternatePhashHexes: vector.alternate_phash_hexes,
+                incomplete: false,
+            });
+            expect(await computePhashHex(bytes)).toBe(vector.phash_hex);
+        });
+    }
+
+    it("gives a still image no alternates", async () => {
+        const result = await computeImageFingerprint(readFileSync(join(FIXTURES, "circles.png")));
+        expect(result.alternatePhashHexes).toEqual([]);
+    });
+});
+
+describe("selectAnimationPages", () => {
+    const base = { format: "webp", width: 100, height: 100, loop: 0 } as const;
+
+    it("skips a brief decoy in favour of the held page", () => {
+        expect(selectAnimationPages({ ...base, pages: 3, delay: [20, 60_000, 20] })).toEqual({
+            first: 0,
+            visible: 1,
+            last: 2,
+            incomplete: false,
+        });
+    });
+
+    it("treats the last page of a finite animation as held", () => {
+        const pages = { ...base, pages: 2, delay: [20, 20] };
+        expect(selectAnimationPages({ ...pages, loop: 1 }).visible).toBe(1);
+        expect(selectAnimationPages(pages).visible).toBe(0);
+    });
+
+    it("ignores multi-page TIFFs", () => {
+        const pages = { ...base, format: "tiff", pages: 2, delay: [20, 60_000] } as const;
+        expect(selectAnimationPages(pages)).toEqual({ first: 0, visible: 0, last: 0, incomplete: false });
+    });
+
+    it("searches deeper for a page that declares a long hold", () => {
+        const padded = (count: number) => [...Array<number>(count).fill(20), 60_000];
+        const near = { ...base, pages: 301, delay: padded(300) };
+        expect(selectAnimationPages(near)).toMatchObject({ visible: 300, last: 119, incomplete: false });
+        const far = { ...base, pages: 1201, delay: padded(1200) };
+        expect(selectAnimationPages(far)).toMatchObject({ visible: 0, incomplete: true });
+    });
+
+    it("bounds both page count and total pixels", () => {
+        const delay = Array<number>(500).fill(50);
+        expect(selectAnimationPages({ ...base, pages: 500, delay }).last).toBe(119);
+        expect(selectAnimationPages({ ...base, width: 5000, height: 5000, pages: 500, delay }).last).toBe(3);
+        expect(selectAnimationPages({ ...base, width: 10_000, height: 5000, pages: 500, delay }).last).toBe(1);
+    });
+});

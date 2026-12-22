@@ -31,7 +31,7 @@ import { AccentColor, renderFields, resolveCard } from "../../utils/cv2";
 import { memberHasStaffRole, messageAuthorHasExemptRole } from "../../utils/staff";
 import type { Config } from "../../types";
 import { ActionResult, kickMember, timeoutMember } from "../moderation/actions";
-import { computePhashHex } from "./decode";
+import { computeImageFingerprint } from "./decode";
 import {
     CROSSPOST_REVIEW_PROVENANCE,
     DuplicateFingerprintError,
@@ -64,6 +64,10 @@ const RELEASED_IMAGE_BYTES = Buffer.alloc(0);
 interface Candidate {
     phash: bigint;
     phashHex: string;
+    /** Other animation frames: matched against known-bad, never stored. */
+    alternatePhashes: bigint[];
+    /** The hash may describe animation padding, so it must not reach review. */
+    incomplete: boolean;
     source: ImageSource;
 }
 
@@ -218,12 +222,18 @@ export class ImageFingerprintHandler {
 
         // A. Known-bad match takes priority.
         for (const candidate of candidates) {
-            const hit = this.store.match(candidate.phash, s.matchTolerance);
-            if (hit) return this.handleKnownBadMatch(message, candidate, hit, s);
+            for (const phash of [candidate.phash, ...candidate.alternatePhashes]) {
+                const hit = this.store.match(phash, s.matchTolerance);
+                if (!hit) continue;
+                // Report the frame that matched, so the alert's distance adds up.
+                const matched = { ...candidate, phash, phashHex: phash.toString(16).padStart(16, "0") };
+                return this.handleKnownBadMatch(message, matched, hit, s);
+            }
         }
 
         // B. Otherwise track for image-crosspost review.
         for (const candidate of candidates) {
+            if (candidate.incomplete) continue;
             if (s.reviewCrossposts) await this.maybeRequestReview(message, candidate, s);
             this.rememberImage(message, candidate, now);
         }
@@ -235,8 +245,14 @@ export class ImageFingerprintHandler {
         const candidates: Candidate[] = [];
         for (const source of sources) {
             try {
-                const phashHex = await computePhashHex(source.raw);
-                candidates.push({ phash: phashFromHex(phashHex), phashHex, source });
+                const { phashHex, alternatePhashHexes, incomplete } = await computeImageFingerprint(source.raw);
+                candidates.push({
+                    phash: phashFromHex(phashHex),
+                    phashHex,
+                    alternatePhashes: alternatePhashHexes.map(phashFromHex),
+                    incomplete,
+                    source,
+                });
             } catch {
                 // Malformed uploads are common; skip silently.
             }
